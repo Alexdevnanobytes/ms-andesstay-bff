@@ -9,8 +9,8 @@ Description: >
 Parameters:
   BackendBaseUrl:
     Type: String
-    Default: http://ec2-52-1-104-247.compute-1.amazonaws.com:8080
-    Description: URL del BFF en el EC2 (IP elastica 52.1.104.247), sin barra final.
+    Default: http://44.199.2.118:8080
+    Description: URL del BFF en el EC2 andesstay-backend (IP elastica 44.199.2.118), sin barra final.
   FrontendOrigin:
     Type: String
     Default: http://localhost:4200
@@ -23,10 +23,16 @@ Parameters:
     Description: Application (client) ID de la app registration andesstay-api.
   CognitoUserPoolId:
     Type: String
-    Description: ID del User Pool de Amazon Cognito (us-east-1_XXXXXXX).
+    Default: ''
+    Description: ID del User Pool de Amazon Cognito (us-east-1_XXXXXXX). Vacio = sin ruta /cognito.
   CognitoAppClientId:
     Type: String
+    Default: ''
     Description: ID del app client de Cognito que usa el frontend.
+
+# La ruta de Cognito es opcional: solo se crea si se entrega el User Pool.
+Conditions:
+  HasCognito: !Not [!Equals [!Ref CognitoUserPoolId, '']]
 
 # Recursos: lo que CloudFormation crea en AWS. El orden de una petición es:
 # ruta (Route) -> authorizer JWT (Authorizer) -> integración HTTP_PROXY (Integration) -> BFF en el EC2.
@@ -80,6 +86,7 @@ Resources:
   # Amazon Cognito: access tokens del User Pool emitidos para el app client.
   CognitoAuthorizer:
     Type: AWS::ApiGatewayV2::Authorizer
+    Condition: HasCognito
     Properties:
       ApiId: !Ref HttpApi
       Name: cognito
@@ -106,6 +113,7 @@ Resources:
   # /cognito/api/* -> usuarios de Amazon Cognito (mismo BFF, mismas rutas internas)
   CognitoRoute:
     Type: AWS::ApiGatewayV2::Route
+    Condition: HasCognito
     Properties:
       ApiId: !Ref HttpApi
       RouteKey: ANY /cognito/api/{proxy+}
@@ -113,6 +121,27 @@ Resources:
       AuthorizerId: !Ref CognitoAuthorizer
       AuthorizationScopes:
         - andesstay-api/access_as_user
+      Target: !Sub 'integrations/${BffIntegration}'
+
+  # Preflight CORS: el navegador envía OPTIONS sin token. Como las rutas ANY exigen JWT, sin esta
+  # ruta el preflight recibiría 401. Debe tener la misma ruta que la ANY (un método explícito gana a
+  # ANY; una ruta más corta como /{proxy+} pierde). Va al BFF, que responde el preflight con su CORS;
+  # API Gateway reemplaza los headers por los de CorsConfiguration.
+  PreflightRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: OPTIONS /api/{proxy+}
+      AuthorizationType: NONE
+      Target: !Sub 'integrations/${BffIntegration}'
+
+  CognitoPreflightRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: HasCognito
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: OPTIONS /cognito/api/{proxy+}
+      AuthorizationType: NONE
       Target: !Sub 'integrations/${BffIntegration}'
 
   # Etapa $default con implementación automática: cada cambio queda publicado en la URL de invocación.
