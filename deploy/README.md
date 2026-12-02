@@ -1,31 +1,34 @@
 # AndesStay - Despliegue en AWS
 
-Levanta el backend completo (BFF + reservations + catalog) con Docker Compose en una instancia EC2. El único punto público es el API Gateway (`../infra/aws-api-gateway.yaml`); la base de datos es PostgreSQL en Amazon RDS.
+Levanta el backend completo (BFF + reservations + catalog + kafka-admin + RabbitMQ) con Docker Compose en un EC2. El único punto público es el API Gateway (`../infra/aws-api-gateway.yaml`); la base de datos es PostgreSQL en Amazon RDS y Kafka es el cluster de 3 brokers del EC2 `andesstay-kafka-server`. Todo vive en la misma VPC y se conecta por IP privada.
 
 ```
-Frontend React ──> API Gateway (JWT Authorizer) ──> EC2 :8080 BFF ──> reservations :8081 ──> RDS PostgreSQL
-                                                                  └──> catalog :8082 ──────┘
+Frontend React ──> API Gateway (JWT) ──> EC2 backend :8080 BFF ──┬─> reservations :8081 ──┬─> RDS PostgreSQL :5432
+                                                                 ├─> catalog :8082 ───────┤
+                                                                 └─> kafka-admin :8083    │
+                       reservations / catalog / kafka-admin ─────────> EC2 Kafka :29092-29094 (3 brokers)
+                       reservations ─────────────────────────────────> RabbitMQ (2 nodos, red Docker)
 ```
 
-## Infraestructura actual
+## Infraestructura (cuenta AWS del equipo, us-east-1)
 
 | Recurso | Valor |
 |---|---|
-| EC2 | `andesstay-ec2`, t3.medium, Ubuntu (usuario SSH `ubuntu`), IP elástica `52.1.104.247` |
-| Puertos | BFF 8080 (el único publicado), reservations 8081 y catalog 8082 (solo red interna de Docker) |
-| Security group del EC2 | SSH 22 restringido; 8080 abierto para el API Gateway |
-| Base de datos | RDS PostgreSQL `andesstay`; su security group acepta al security group del EC2 |
-| API Gateway | HTTP API `andesstay-api`: rutas `/api/{proxy+}` (Entra ID) y `/cognito/api/{proxy+}` (Cognito) |
+| VPC / subred | `vpc-0372a01f26de2af10` / `subnet-07f8f449851a31b05` |
+| EC2 backend | `andesstay-backend`, t3.medium, Ubuntu 24.04 (usuario `ubuntu`), IP elástica |
+| EC2 Kafka | `andesstay-kafka-server` (IP privada `172.31.45.111`), brokers en 29092-29094, Kafka UI en 127.0.0.1:8088 |
+| RDS | `andesstay-postgres` (PostgreSQL, solo IP privada, SSL obligatorio) |
+| SG `andesstay-backend-sg` | Entrada: 22 desde la IP del administrador, 8080 para el API Gateway |
+| SG `andesstay-kafka-sg` | Agregar entrada TCP 29092-29094 desde `andesstay-backend-sg` |
+| SG de la RDS | Agregar entrada TCP 5432 desde `andesstay-backend-sg` |
+| Puertos | Solo el BFF (8080) se publica; los demás servicios están en la red interna de Docker |
 
 ## Levantar el backend
 
-1. Clonar los tres repositorios en la misma carpeta (el compose usa rutas relativas):
+1. Preparar el EC2 (Docker, swap y los cuatro repositorios en `~/AndesStay`). Pegar `bootstrap-ec2.sh` como *User data* al crear la instancia, o ejecutarlo después:
 
    ```bash
-   mkdir -p ~/AndesStay && cd ~/AndesStay
-   git clone https://github.com/Alexdevnanobytes/ms-andesstay-bff.git
-   git clone https://github.com/Alexdevnanobytes/ms-andesstay-reservations.git
-   git clone https://github.com/Alexdevnanobytes/ms-andesstay-catalog.git
+   curl -fsSL https://raw.githubusercontent.com/Alexdevnanobytes/ms-andesstay-bff/main/deploy/bootstrap-ec2.sh | sudo bash
    ```
 
 2. Crear `ms-andesstay-bff/deploy/.env` a partir de `.env.example` y completar los valores. Ese archivo **nunca se sube al repositorio**.
@@ -41,6 +44,9 @@ Frontend React ──> API Gateway (JWT Authorizer) ──> EC2 :8080 BFF ──
    | `FRONTEND_ORIGIN` | Origen del frontend para CORS (`http://localhost:4200`) |
    | `RABBITMQ_USER`, `RABBITMQ_PASSWORD` | Credenciales de RabbitMQ (obligatoria la contraseña; no tiene valor por defecto) |
    | `RABBITMQ_ERLANG_COOKIE` | Cookie compartida entre los dos nodos de RabbitMQ |
+   | `KAFKA_BOOTSTRAP_SERVERS` | `172.31.45.111:29092,172.31.45.111:29093,172.31.45.111:29094` (IP privada del EC2 de Kafka) |
+   | `KAFKA_*_TOPIC`, `KAFKA_*_GROUP` | Opcionales: `reservation-events`, `catalog-events`, `andesstay-reservations-group`, `andesstay-catalog-group` |
+   | `JAVA_OPTS_BFF`, `JAVA_OPTS_SERVICES`, `JAVA_OPTS_KAFKA_ADMIN` | Opcionales: memoria de cada JVM (por defecto `-Xmx384m`, kafka-admin `-Xmx256m`) |
 
 3. Construir y levantar:
 
@@ -54,6 +60,15 @@ Frontend React ──> API Gateway (JWT Authorizer) ──> EC2 :8080 BFF ──
 
    ```bash
    curl -i http://localhost:8080/api/me
+   docker compose logs reservations catalog | grep -E "Flyway|partitions assigned|Started"
+   ```
+
+   En el primer arranque Flyway crea las tablas en la RDS (V1-V3) y cada consumidor Kafka recibe sus particiones.
+
+5. Ver los eventos en Kafka UI (túnel SSH al EC2 de Kafka y abrir http://localhost:18088):
+
+   ```bash
+   ssh -i <clave.pem> -N -L 127.0.0.1:18088:127.0.0.1:8088 ubuntu@<ip-publica-ec2-kafka>
    ```
 
 Los contenedores usan `restart: unless-stopped`: vuelven a levantarse solos al reiniciar la instancia (por ejemplo, al iniciar de nuevo el Learner Lab).
@@ -62,7 +77,7 @@ Los contenedores usan `restart: unless-stopped`: vuelven a levantarse solos al r
 
 ```bash
 cd ~/AndesStay
-for r in ms-andesstay-bff ms-andesstay-reservations ms-andesstay-catalog; do git -C $r pull; done
+for r in ms-andesstay-bff ms-andesstay-reservations ms-andesstay-catalog ms-andesstay-kafka-admin; do git -C $r pull; done
 cd ms-andesstay-bff/deploy && docker compose up -d --build
 ```
 
@@ -72,4 +87,7 @@ cd ms-andesstay-bff/deploy && docker compose up -d --build
 |---|---|
 | API Gateway responde **503** | El BFF no está corriendo o la integración apunta a otra IP |
 | `/api/reservations` o `/api/catalog/...` responden **503** con token válido | reservations o catalog no alcanzan la base: revisar el security group de RDS y `docker compose logs` |
+| Logs con `Connection to node ... could not be established` | Falta la regla 29092-29094 en `andesstay-kafka-sg` o el cluster Kafka está detenido |
+| `/api/kafka/...` responde **503** | kafka-admin no alcanza los brokers (misma causa) |
+| `Connection attempt timed out` hacia la RDS | Falta la regla 5432 en el SG de la RDS |
 | Contenedor reiniciándose en bucle | Falta una variable obligatoria en `.env` (`docker compose logs <servicio>`) |
