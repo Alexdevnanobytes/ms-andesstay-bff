@@ -24,3 +24,5 @@ internal:
 services:
   reservations: ${RESERVATIONS_URL:http://localhost:8081}
   catalog: ${CATALOG_URL:http://localhost:8082}
+  # Microservicio administrador de Kafka (solo lo usan las rutas /api/kafka para ADMIN).
+  kafka-admin: ${KAFKA_ADMIN_URL:http://localhost:8083}

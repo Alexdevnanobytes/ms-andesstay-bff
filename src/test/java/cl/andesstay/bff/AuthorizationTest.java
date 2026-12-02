@@ -21,7 +21,8 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 // Propiedades de prueba: reemplazan las variables de entorno reales (tenant, token interno, URLs).
 @SpringBootTest(properties = {"internal.token=test-secret", "security.issuer=https://example.test/issuer",
-    "security.audience=api-client", "services.reservations=http://localhost:8081", "services.catalog=http://localhost:8082"})
+    "security.audience=api-client", "services.reservations=http://localhost:8081", "services.catalog=http://localhost:8082",
+    "services.kafka-admin=http://localhost:8083"})
 @AutoConfigureMockMvc
 class AuthorizationTest {
     // MockMvc permite enviar peticiones al BFF como si vinieran del navegador.
@@ -103,5 +104,40 @@ class AuthorizationTest {
             .content("{\"name\":\"bad exchange\",\"type\":\"fanout\"}"))
             .andExpect(status().isBadRequest());
         verifyNoInteractions(downstream);
+    }
+
+    @Test void onlyAdminCanUseKafkaAdministration() throws Exception {
+        when(downstream.kafkaGet("/topics?includeInternal={internal}", false)).thenReturn(List.of());
+        mvc.perform(get("/api/kafka/topics").with(actor("ADMIN"))).andExpect(status().isOk());
+        mvc.perform(get("/api/kafka/topics").with(actor("RECEPCIONISTA"))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/kafka/consumer-groups").with(actor("HUESPED"))).andExpect(status().isForbidden());
+        mvc.perform(delete("/api/kafka/topics/admin.demo").with(actor("RECEPCIONISTA"))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/kafka/topics")).andExpect(status().isUnauthorized());
+        verify(downstream, times(1)).kafkaGet("/topics?includeInternal={internal}", false);
+        verify(downstream, never()).kafkaDelete(anyString(), any());
+    }
+
+    @Test void kafkaPayloadIsValidatedBeforeForwarding() throws Exception {
+        mvc.perform(post("/api/kafka/topics").with(actor("ADMIN")).contentType("application/json")
+            .content("{\"name\":\"nombre con espacios\",\"partitions\":3,\"replicationFactor\":3}"))
+            .andExpect(status().isBadRequest());
+        mvc.perform(post("/api/kafka/topics").with(actor("ADMIN")).contentType("application/json")
+            .content("{\"name\":\"admin.demo\",\"partitions\":99,\"replicationFactor\":3}"))
+            .andExpect(status().isBadRequest());
+        mvc.perform(put("/api/kafka/topics/admin.demo/configs").with(actor("ADMIN")).contentType("application/json")
+            .content("{\"configs\":{}}"))
+            .andExpect(status().isBadRequest());
+        verifyNoInteractions(downstream);
+    }
+
+    @Test void adminCanCreateTopicAndReadRecentEvents() throws Exception {
+        when(downstream.kafkaPost(eq("/topics"), any())).thenReturn(java.util.Map.of("name", "admin.demo"));
+        when(downstream.recentEvents("catalog")).thenReturn(List.of());
+        mvc.perform(post("/api/kafka/topics").with(actor("ADMIN")).contentType("application/json")
+            .content("{\"name\":\"admin.demo\",\"partitions\":3,\"replicationFactor\":3}"))
+            .andExpect(status().isCreated()).andExpect(jsonPath("$.name").value("admin.demo"));
+        mvc.perform(get("/api/kafka/events/catalog").with(actor("ADMIN"))).andExpect(status().isOk());
+        mvc.perform(get("/api/kafka/events/otro").with(actor("ADMIN"))).andExpect(status().isBadRequest());
+        verify(downstream).recentEvents("catalog");
     }
 }

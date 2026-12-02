@@ -24,18 +24,21 @@ public class Downstream {
     // Un RestClient por microservicio, cada uno con su URL base.
     private final RestClient reservations;
     private final RestClient catalog;
+    private final RestClient kafkaAdmin;
 
     // Las URLs y el token llegan de application.yml (variables RESERVATIONS_URL, CATALOG_URL e INTERNAL_TOKEN).
     // En Docker Compose las URLs son http://reservations:8081 y http://catalog:8082 (red interna).
 
     public Downstream(RestClient.Builder builder, @Value("${services.reservations}") String reservationUrl,
-                      @Value("${services.catalog}") String catalogUrl, @Value("${internal.token}") String token) {
+                      @Value("${services.catalog}") String catalogUrl, @Value("${services.kafka-admin}") String kafkaAdminUrl,
+                      @Value("${internal.token}") String token) {
         // Sin token interno el BFF no arranca: los microservicios rechazarían todas las llamadas.
         if (token == null || token.isBlank()) throw new IllegalStateException("INTERNAL_TOKEN es obligatorio");
         var requestFactory = new JdkClientHttpRequestFactory(); // PATCH compatible con Java 17.
         // defaultHeader agrega X-Internal-Token a TODAS las peticiones de cada cliente.
         reservations = builder.clone().requestFactory(requestFactory).baseUrl(reservationUrl).defaultHeader("X-Internal-Token", token).build();
         catalog = builder.clone().requestFactory(requestFactory).baseUrl(catalogUrl).defaultHeader("X-Internal-Token", token).build();
+        kafkaAdmin = builder.clone().requestFactory(requestFactory).baseUrl(kafkaAdminUrl).defaultHeader("X-Internal-Token", token).build();
     }
 
     // Envoltorio común para todas las llamadas:
@@ -117,5 +120,25 @@ public class Downstream {
     public Map<String, Boolean> availability(String id, LocalDate from, LocalDate to) {
         return call(() -> catalog.get().uri(uri -> uri.path("/api/catalog/units/{id}/availability")
             .queryParam("from", from).queryParam("to", to).build(id)).retrieve().body(new org.springframework.core.ParameterizedTypeReference<>() { }));
+    }
+
+    // ---- Kafka: ms-andesstay-kafka-admin (/api/kafka/...). Las respuestas se reenvían tal cual (JSON).
+    private static final org.springframework.core.ParameterizedTypeReference<Object> JSON = new org.springframework.core.ParameterizedTypeReference<>() { };
+    public Object kafkaGet(String path, Object... vars) {
+        return call(() -> kafkaAdmin.get().uri("/api/kafka" + path, vars).retrieve().body(JSON));
+    }
+    public Object kafkaPost(String path, Object body, Object... vars) {
+        return call(() -> kafkaAdmin.post().uri("/api/kafka" + path, vars).body(body).retrieve().body(JSON));
+    }
+    public Object kafkaPut(String path, Object body, Object... vars) {
+        return call(() -> kafkaAdmin.put().uri("/api/kafka" + path, vars).body(body).retrieve().body(JSON));
+    }
+    public void kafkaDelete(String path, Object... vars) {
+        call(() -> kafkaAdmin.delete().uri("/api/kafka" + path, vars).retrieve().toBodilessEntity());
+    }
+    // Últimos eventos Kafka publicados/consumidos por reservations o catalog (GET /internal/events/recent).
+    public Object recentEvents(String service) {
+        RestClient client = "reservations".equals(service) ? reservations : catalog;
+        return call(() -> client.get().uri("/internal/events/recent").retrieve().body(JSON));
     }
 }
