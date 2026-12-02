@@ -39,6 +39,8 @@ Frontend React ──> API Gateway (JWT Authorizer) ──> EC2 :8080 BFF ──
    | `CATALOG_DB_USER`, `CATALOG_DB_PASSWORD` | Credenciales de la base para catalog |
    | `RESERVATIONS_DB_USER`, `RESERVATIONS_DB_PASSWORD` | Credenciales de la base para reservations |
    | `FRONTEND_ORIGIN` | Origen del frontend para CORS (`http://localhost:4200`) |
+   | `RABBITMQ_USER`, `RABBITMQ_PASSWORD` | Credenciales de RabbitMQ (obligatoria la contraseña; no tiene valor por defecto) |
+   | `RABBITMQ_ERLANG_COOKIE` | Cookie compartida entre los dos nodos de RabbitMQ |
 
 3. Construir y levantar:
 
