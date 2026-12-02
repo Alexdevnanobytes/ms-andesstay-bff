@@ -21,6 +21,7 @@ Frontend React ──> API Gateway (JWT) ──> EC2 backend :8080 BFF ──┬
 | SG `andesstay-backend-sg` | Entrada: 22 desde la IP del administrador, 8080 para el API Gateway |
 | SG `andesstay-kafka-sg` | Agregar entrada TCP 29092-29094 desde `andesstay-backend-sg` |
 | SG de la RDS | Agregar entrada TCP 5432 desde `andesstay-backend-sg` |
+| API Gateway | HTTP API `andesstay-api` (`nql2se6h17`, stack CloudFormation `andesstay-api` desde `../infra/aws-api-gateway.yaml`): `https://nql2se6h17.execute-api.us-east-1.amazonaws.com`. Ruta `ANY /api/{proxy+}` con JWT de Entra ID y `OPTIONS /api/{proxy+}` sin JWT para el preflight CORS. La ruta `/cognito/api` se crea solo si se entrega `CognitoUserPoolId` |
 | Puertos | Solo el BFF (8080) se publica; los demás servicios están en la red interna de Docker |
 
 ## Levantar el backend
@@ -72,6 +73,16 @@ Frontend React ──> API Gateway (JWT) ──> EC2 backend :8080 BFF ──┬
    ```
 
 Los contenedores usan `restart: unless-stopped`: vuelven a levantarse solos al reiniciar la instancia (por ejemplo, al iniciar de nuevo el Learner Lab).
+
+## API Gateway
+
+```bash
+aws cloudformation deploy --stack-name andesstay-api --template-file ../infra/aws-api-gateway.yaml \
+  --parameter-overrides EntraTenantId=<tenant> EntraApiClientId=<api-client-id> \
+  [FrontendOrigin=<url-frontend>] [CognitoUserPoolId=<pool> CognitoAppClientId=<client>]
+```
+
+Sin token responde **401**; el preflight `OPTIONS` desde el origen del frontend responde **200** con los headers CORS.
 
 ## Actualizar a una nueva versión
 
