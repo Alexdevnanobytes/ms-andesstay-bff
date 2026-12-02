@@ -1,5 +1,6 @@
 
-# Docker Compose del backend: levanta los 3 servicios en el EC2.
+# Docker Compose del backend: levanta BFF, reservations, catalog, kafka-admin y RabbitMQ en el EC2.
+# Kafka no corre aquí: es el cluster de 3 brokers del EC2 andesstay-kafka-server (misma VPC).
 # Las ${VARIABLES} salen del archivo .env que está junto a este archivo (nunca se sube a GitHub).
 # ${VAR:-valor} usa "valor" si la variable no existe.
 services:
@@ -59,10 +60,12 @@ services:
       PORT: "8080"
       ENTRA_TENANT_ID: ${ENTRA_TENANT_ID}
       ENTRA_API_CLIENT_ID: ${ENTRA_API_CLIENT_ID}
-      INTERNAL_TOKEN: ${INTERNAL_TOKEN}
-      # Dentro de la red de Docker cada servicio se alcanza por su nombre (reservations, catalog).
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?Set INTERNAL_TOKEN in .env}
+      # Dentro de la red de Docker cada servicio se alcanza por su nombre (reservations, catalog, kafka-admin).
       RESERVATIONS_URL: http://reservations:8081
       CATALOG_URL: http://catalog:8082
+      KAFKA_ADMIN_URL: http://kafka-admin:8083
+      JAVA_TOOL_OPTIONS: ${JAVA_OPTS_BFF:--Xms128m -Xmx384m}
       FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:4200}
       COGNITO_REGION: ${COGNITO_REGION:-us-east-1}
       COGNITO_USER_POOL_ID: ${COGNITO_USER_POOL_ID:-}
@@ -71,6 +74,7 @@ services:
     depends_on:
       - reservations
       - catalog
+      - kafka-admin
     # unless-stopped: si el contenedor falla o el EC2 se reinicia, Docker lo vuelve a levantar solo.
     restart: unless-stopped
     # Red interna compartida por los tres servicios.
@@ -96,6 +100,12 @@ services:
       RABBITMQ_USER: ${RABBITMQ_USER:-andesstay}
       RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}
       RABBITMQ_MANAGEMENT_URL: http://rabbitmq1:15672
+      # Cluster Kafka (IPs privadas del EC2 de Kafka). Publica reservation-events y consume catalog-events.
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:?Set KAFKA_BOOTSTRAP_SERVERS in .env}
+      KAFKA_RESERVATION_TOPIC: ${KAFKA_RESERVATION_TOPIC:-reservation-events}
+      KAFKA_CATALOG_TOPIC: ${KAFKA_CATALOG_TOPIC:-catalog-events}
+      KAFKA_RESERVATION_GROUP: ${KAFKA_RESERVATION_GROUP:-andesstay-reservations-group}
+      JAVA_TOOL_OPTIONS: ${JAVA_OPTS_SERVICES:--Xms128m -Xmx384m}
     depends_on:
       - catalog
       - rabbitmq1
@@ -114,6 +124,25 @@ services:
       CATALOG_DB_USER: ${CATALOG_DB_USER}
       CATALOG_DB_PASSWORD: ${CATALOG_DB_PASSWORD}
       INTERNAL_TOKEN: ${INTERNAL_TOKEN}
+      # Publica catalog-events y consume reservation-events.
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:?Set KAFKA_BOOTSTRAP_SERVERS in .env}
+      KAFKA_RESERVATION_TOPIC: ${KAFKA_RESERVATION_TOPIC:-reservation-events}
+      KAFKA_CATALOG_TOPIC: ${KAFKA_CATALOG_TOPIC:-catalog-events}
+      KAFKA_CATALOG_GROUP: ${KAFKA_CATALOG_GROUP:-andesstay-catalog-group}
+      JAVA_TOOL_OPTIONS: ${JAVA_OPTS_SERVICES:--Xms128m -Xmx384m}
+    restart: unless-stopped
+    networks:
+      - andesstay
+
+  # Administrador de Kafka (AdminClient): solo lo llama el BFF, tampoco publica puertos.
+  kafka-admin:
+    build:
+      context: ../../ms-andesstay-kafka-admin
+    environment:
+      PORT: "8083"
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?Set INTERNAL_TOKEN in .env}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:?Set KAFKA_BOOTSTRAP_SERVERS in .env}
+      JAVA_TOOL_OPTIONS: ${JAVA_OPTS_KAFKA_ADMIN:--Xms64m -Xmx256m}
     restart: unless-stopped
     networks:
       - andesstay
