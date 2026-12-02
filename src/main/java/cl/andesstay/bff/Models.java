@@ -57,4 +57,14 @@ public final class Models {
 
     public record Dashboard(int totalReservations, long occupied, long arrivalsToday, long departuresToday,
                             List<Reservation> reservations) { }
+
+    // ---- Administración de Kafka (ms-andesstay-kafka-admin). Se validan aquí y otra vez en el microservicio.
+    // Nombre de tópico válido en Kafka; el microservicio exige además el prefijo "admin." para crear y eliminar.
+    public static final String KAFKA_TOPIC = "[A-Za-z0-9._-]{1,249}";
+    public record KafkaTopicRequest(@NotBlank @Pattern(regexp = KAFKA_TOPIC) String name,
+                                    @jakarta.validation.constraints.Min(1) @jakarta.validation.constraints.Max(12) int partitions,
+                                    @jakarta.validation.constraints.Min(1) @jakarta.validation.constraints.Max(3) short replicationFactor,
+                                    java.util.Map<String, String> configs) { }
+    public record KafkaConfigsRequest(@jakarta.validation.constraints.NotEmpty java.util.Map<String, String> configs) { }
+    public record KafkaPartitionsRequest(@jakarta.validation.constraints.Min(2) @jakarta.validation.constraints.Max(12) int totalPartitions) { }
 }
