@@ -17,6 +17,7 @@ El BFF funciona como punto de entrada del backend, valida la identidad del usuar
 - Docker Compose
 - AWS EC2
 - AWS API Gateway
+- Apache Kafka (a través de `ms-andesstay-kafka-admin`)
 
 ## Puerto
 
@@ -30,7 +31,7 @@ El BFF:
 - valida los JWT;
 - aplica autorización por scopes y roles;
 - expone el perfil del usuario autenticado;
-- comunica el frontend con Reservations y Catalog;
+- comunica el frontend con Reservations, Catalog y el administrador de Kafka;
 - utiliza autenticación interna mediante `X-Internal-Token`;
 - centraliza el acceso a los microservicios.
 
@@ -121,6 +122,23 @@ Todas las rutas exigen `Authorization: Bearer <access_token>`. A través del API
 | PUT | `/api/catalog/units/{id}` | ADMIN | Edita una unidad |
 | DELETE | `/api/catalog/units/{id}` | ADMIN | Desactiva una unidad (**409** si tiene reservas activas) |
 
+### Administración de Kafka (solo ADMIN)
+
+El BFF reenvía estas rutas a `ms-andesstay-kafka-admin` (contrato completo en su README) agregando `X-Internal-Token`. Cualquier otro rol recibe **403**.
+
+| Método | Ruta | Descripción |
+|---|---|---|
+| GET | `/api/kafka/cluster` | Brokers y controlador |
+| GET | `/api/kafka/topics` | Tópicos con particiones, réplicas y si están protegidos |
+| GET | `/api/kafka/topics/{name}` | Detalle: offsets por partición, mensajes y configuración |
+| POST | `/api/kafka/topics` | Crea un tópico (solo prefijo `admin.`) |
+| PUT | `/api/kafka/topics/{name}/configs` | Cambia configuraciones permitidas (`retention.ms`, `cleanup.policy`, ...) |
+| POST | `/api/kafka/topics/{name}/partitions` | Aumenta particiones (no en tópicos protegidos) |
+| DELETE | `/api/kafka/topics/{name}` | Elimina un tópico `admin.*` |
+| GET | `/api/kafka/consumer-groups` | Consumer groups y su estado |
+| GET | `/api/kafka/consumer-groups/{groupId}` | Miembros, offsets y lag por partición |
+| GET | `/api/kafka/events/{reservations\|catalog}` | Últimos eventos publicados y consumidos por ese microservicio |
+
 En las rutas de reservas que no exigen rol de personal, el BFF igual verifica que un huésped solo opere sobre reservas propias. Los errores de negocio de los microservicios (400, 404, 409) se devuelven tal cual; si un microservicio no responde, el BFF responde **503**.
 
 ## Variables de entorno
@@ -138,6 +156,7 @@ En las rutas de reservas que no exigen rol de personal, el BFF igual verifica qu
 
     RESERVATIONS_URL=
     CATALOG_URL=
+    KAFKA_ADMIN_URL=http://localhost:8083
 
     FRONTEND_ORIGIN=http://localhost:4200
 
@@ -152,6 +171,8 @@ Arquitectura interna:
        +--> Reservations :8081
        |
        +--> Catalog :8082
+       |
+       +--> Kafka Admin :8083
 
 El BFF agrega a las peticiones internas:
 
@@ -236,12 +257,20 @@ Iniciar el BFF:
        v
     BFF :8080
        |
-       +--> Reservations :8081
+       +--> Reservations :8081 ---+---> AWS RDS PostgreSQL
+       |       |   ^              |
+       |       v   |              |
+       |   reservation-events     |
+       |   catalog-events   (Kafka, 3 brokers)
+       |       |   ^              |
+       |       v   |              |
+       +--> Catalog :8082 --------+
        |
-       +--> Catalog :8082
-               |
-               v
-          AWS RDS PostgreSQL
+       +--> Kafka Admin :8083 ---> AdminClient ---> cluster Kafka
+
+Reservations y Catalog se comunican de forma asíncrona por Kafka: cada uno publica sus cambios
+(clave = id de la entidad) y consume los del otro con su propio consumer group, reintentos y DLT.
+Reservations además publica en RabbitMQ (cola de notificaciones).
 
 ## Infraestructura
 
@@ -250,11 +279,12 @@ El backend está desplegado mediante Docker Compose en una instancia AWS EC2. La
 El API Gateway (HTTP API `andesstay-api`) es el único punto público del backend. Su definición está en `infra/aws-api-gateway.yaml` (CloudFormation):
 
 - `ANY /api/{proxy+}`: JWT Authorizer de Microsoft Entra ID (scope `access_as_user`)
-- `ANY /cognito/api/{proxy+}`: JWT Authorizer de Amazon Cognito (scope `andesstay-api/access_as_user`)
-- Ambas rutas usan una integración `HTTP_PROXY` al BFF en el EC2 y CORS para `http://localhost:4200`
+- `ANY /cognito/api/{proxy+}`: JWT Authorizer de Amazon Cognito (scope `andesstay-api/access_as_user`); opcional, solo si se entrega el User Pool
+- `OPTIONS /api/{proxy+}`: sin JWT, para que el preflight CORS del navegador no reciba 401
+- Las rutas usan una integración `HTTP_PROXY` al BFF en el EC2 y CORS para `http://localhost:4200`
 
 Se usa integración HTTP directa porque AWS Academy Learner Lab no permite VPC Link ni ALB interno.
 
 La instancia utiliza una Elastic IP para mantener una dirección pública estable.
 
-Catalog y Reservations utilizan PostgreSQL alojado en AWS RDS.
+Catalog y Reservations utilizan PostgreSQL alojado en AWS RDS y el cluster Kafka de 3 brokers del EC2 `andesstay-kafka-server`, ambos en la misma VPC y por IP privada.
