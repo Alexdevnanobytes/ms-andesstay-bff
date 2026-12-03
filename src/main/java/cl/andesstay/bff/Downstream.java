@@ -38,6 +38,7 @@ public class Downstream {
         // defaultHeader agrega X-Internal-Token a TODAS las peticiones de cada cliente.
         reservations = builder.clone().requestFactory(requestFactory).baseUrl(reservationUrl).defaultHeader("X-Internal-Token", token).build();
         catalog = builder.clone().requestFactory(requestFactory).baseUrl(catalogUrl).defaultHeader("X-Internal-Token", token).build();
+        // [KAFKA] Cliente hacia ms-andesstay-kafka-admin, con el token interno en cada petición.
         kafkaAdmin = builder.clone().requestFactory(requestFactory).baseUrl(kafkaAdminUrl).defaultHeader("X-Internal-Token", token).build();
     }
 
@@ -122,21 +123,43 @@ public class Downstream {
             .queryParam("from", from).queryParam("to", to).build(id)).retrieve().body(new org.springframework.core.ParameterizedTypeReference<>() { }));
     }
 
-    // ---- Kafka: ms-andesstay-kafka-admin (/api/kafka/...). Las respuestas se reenvían tal cual (JSON).
+
+    // =================================================================================================
+    // BLOQUE KAFKA · Llamadas a ms-andesstay-kafka-admin (/api/kafka/...)
+    // Cliente REST "kafkaAdmin" (constructor): URL de KAFKA_ADMIN_URL y header X-Internal-Token fijo.
+    // Las respuestas JSON se reenvían tal cual; call() convierte los errores del microservicio en la
+    // misma respuesta HTTP (400/403/404/409) o 503 si no responde.
+    // =================================================================================================
+    // Tipo genérico: el BFF no reinterpreta el JSON, solo lo reenvía.
     private static final org.springframework.core.ParameterizedTypeReference<Object> JSON = new org.springframework.core.ParameterizedTypeReference<>() { };
+    // -------------------------------------------------------------------------------------------------
+    // [GET] Consulta (cluster, tópicos, grupos).
+    // -------------------------------------------------------------------------------------------------
     public Object kafkaGet(String path, Object... vars) {
         return call(() -> kafkaAdmin.get().uri("/api/kafka" + path, vars).retrieve().body(JSON));
     }
+    // -------------------------------------------------------------------------------------------------
+    // [POST] Crear tópico o agregar particiones.
+    // -------------------------------------------------------------------------------------------------
     public Object kafkaPost(String path, Object body, Object... vars) {
         return call(() -> kafkaAdmin.post().uri("/api/kafka" + path, vars).body(body).retrieve().body(JSON));
     }
+    // -------------------------------------------------------------------------------------------------
+    // [PUT] Modificar configuración de un tópico.
+    // -------------------------------------------------------------------------------------------------
     public Object kafkaPut(String path, Object body, Object... vars) {
         return call(() -> kafkaAdmin.put().uri("/api/kafka" + path, vars).body(body).retrieve().body(JSON));
     }
+    // -------------------------------------------------------------------------------------------------
+    // [DELETE] Eliminar tópico.
+    // -------------------------------------------------------------------------------------------------
     public void kafkaDelete(String path, Object... vars) {
         call(() -> kafkaAdmin.delete().uri("/api/kafka" + path, vars).retrieve().toBodilessEntity());
     }
-    // Últimos eventos Kafka publicados/consumidos por reservations o catalog (GET /internal/events/recent).
+    // -------------------------------------------------------------------------------------------------
+    // [EVENTOS RECIENTES] Últimos eventos Kafka publicados/consumidos por reservations o catalog
+    // (GET /internal/events/recent de cada microservicio).
+    // -------------------------------------------------------------------------------------------------
     public Object recentEvents(String service) {
         RestClient client = "reservations".equals(service) ? reservations : catalog;
         return call(() -> client.get().uri("/internal/events/recent").retrieve().body(JSON));
