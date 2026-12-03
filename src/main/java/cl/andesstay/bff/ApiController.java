@@ -156,41 +156,77 @@ public class ApiController {
         downstream.deleteRabbitBinding(queue, exchange, routingKey);
     }
 
-    // Administración de Kafka: solo ADMIN. El BFF valida la entrada y reenvía a ms-andesstay-kafka-admin,
-    // que exige X-Internal-Token, protege los tópicos de negocio y solo crea/elimina tópicos "admin.*".
+
+    // =================================================================================================
+    // BLOQUE KAFKA · Administración de Kafka (/api/kafka/...) · solo rol ADMIN
+    // @PreAuthorize("hasRole('ADMIN')"): Spring Security revisa el rol del JWT (Entra/Cognito) antes de entrar;
+    //   cualquier otro rol recibe 403. El BFF valida la entrada y reenvía a ms-andesstay-kafka-admin (puerto 8083)
+    //   con X-Internal-Token. El microservicio protege los tópicos de negocio y solo crea/elimina "admin.*".
+    // FLUJO: frontend -> API Gateway (JWT) -> este controlador -> Downstream.kafka*() -> kafka-admin -> AdminClient
+    // =================================================================================================
+    // -------------------------------------------------------------------------------------------------
+    // [GET /api/kafka/cluster] Brokers y controlador.
+    // -------------------------------------------------------------------------------------------------
     @GetMapping("/kafka/cluster") @PreAuthorize("hasRole('ADMIN')")
     public Object kafkaCluster() { return downstream.kafkaGet("/cluster"); }
+    // -------------------------------------------------------------------------------------------------
+    // [GET /api/kafka/topics] Lista de tópicos (includeInternal=true agrega __consumer_offsets, etc.).
+    // -------------------------------------------------------------------------------------------------
     @GetMapping("/kafka/topics") @PreAuthorize("hasRole('ADMIN')")
     public Object kafkaTopics(@RequestParam(defaultValue = "false") boolean includeInternal) {
         return downstream.kafkaGet("/topics?includeInternal={internal}", includeInternal);
     }
+    // -------------------------------------------------------------------------------------------------
+    // [GET /api/kafka/topics/{name}] Detalle: particiones, offsets, mensajes y configuración.
+    // -------------------------------------------------------------------------------------------------
     @GetMapping("/kafka/topics/{name}") @PreAuthorize("hasRole('ADMIN')")
     public Object kafkaTopic(@PathVariable @jakarta.validation.constraints.Pattern(regexp = Models.KAFKA_TOPIC) String name) {
         return downstream.kafkaGet("/topics/{name}", name);
     }
+    // -------------------------------------------------------------------------------------------------
+    // [POST /api/kafka/topics] Crear tópico (solo prefijo admin.).
+    // -------------------------------------------------------------------------------------------------
     @PostMapping("/kafka/topics") @ResponseStatus(HttpStatus.CREATED) @PreAuthorize("hasRole('ADMIN')")
     public Object createKafkaTopic(@Valid @RequestBody Models.KafkaTopicRequest data) { return downstream.kafkaPost("/topics", data); }
+    // -------------------------------------------------------------------------------------------------
+    // [PUT /api/kafka/topics/{name}/configs] Modificar configuración (ej. retention.ms).
+    // -------------------------------------------------------------------------------------------------
     @PutMapping("/kafka/topics/{name}/configs") @PreAuthorize("hasRole('ADMIN')")
     public Object updateKafkaConfigs(@PathVariable @jakarta.validation.constraints.Pattern(regexp = Models.KAFKA_TOPIC) String name,
                                      @Valid @RequestBody Models.KafkaConfigsRequest data) {
         return downstream.kafkaPut("/topics/{name}/configs", data, name);
     }
+    // -------------------------------------------------------------------------------------------------
+    // [POST /api/kafka/topics/{name}/partitions] Aumentar particiones (no en tópicos protegidos).
+    // -------------------------------------------------------------------------------------------------
     @PostMapping("/kafka/topics/{name}/partitions") @PreAuthorize("hasRole('ADMIN')")
     public Object addKafkaPartitions(@PathVariable @jakarta.validation.constraints.Pattern(regexp = Models.KAFKA_TOPIC) String name,
                                      @Valid @RequestBody Models.KafkaPartitionsRequest data) {
         return downstream.kafkaPost("/topics/{name}/partitions", data, name);
     }
+    // -------------------------------------------------------------------------------------------------
+    // [DELETE /api/kafka/topics/{name}] Eliminar tópico admin.*.
+    // -------------------------------------------------------------------------------------------------
     @DeleteMapping("/kafka/topics/{name}") @ResponseStatus(HttpStatus.NO_CONTENT) @PreAuthorize("hasRole('ADMIN')")
     public void deleteKafkaTopic(@PathVariable @jakarta.validation.constraints.Pattern(regexp = Models.KAFKA_TOPIC) String name) {
         downstream.kafkaDelete("/topics/{name}", name);
     }
+    // -------------------------------------------------------------------------------------------------
+    // [GET /api/kafka/consumer-groups] Consumer groups con estado y miembros.
+    // -------------------------------------------------------------------------------------------------
     @GetMapping("/kafka/consumer-groups") @PreAuthorize("hasRole('ADMIN')")
     public Object kafkaGroups() { return downstream.kafkaGet("/consumer-groups"); }
+    // -------------------------------------------------------------------------------------------------
+    // [GET /api/kafka/consumer-groups/{groupId}] Offsets y lag por partición del grupo.
+    // -------------------------------------------------------------------------------------------------
     @GetMapping("/kafka/consumer-groups/{groupId}") @PreAuthorize("hasRole('ADMIN')")
     public Object kafkaGroup(@PathVariable @jakarta.validation.constraints.Pattern(regexp = Models.KAFKA_TOPIC) String groupId) {
         return downstream.kafkaGet("/consumer-groups/{groupId}", groupId);
     }
-    // Últimos eventos publicados/consumidos por un microservicio (demo de reacción en tiempo casi real).
+    // -------------------------------------------------------------------------------------------------
+    // [GET /api/kafka/events/{reservations|catalog}] Últimos eventos publicados/consumidos por un
+    // microservicio (demo de reacción en tiempo casi real). Va directo a /internal/events/recent del servicio.
+    // -------------------------------------------------------------------------------------------------
     @GetMapping("/kafka/events/{service}") @PreAuthorize("hasRole('ADMIN')")
     public Object kafkaEvents(@PathVariable @jakarta.validation.constraints.Pattern(regexp = "reservations|catalog") String service) {
         return downstream.recentEvents(service);
