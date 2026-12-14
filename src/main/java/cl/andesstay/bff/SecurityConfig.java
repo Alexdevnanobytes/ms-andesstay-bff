@@ -41,7 +41,9 @@ public class SecurityConfig {
     JwtDecoder jwtDecoder(@Value("${security.issuer}") String issuer, @Value("${security.audience}") String audience,
                           @Value("${security.cognito.region}") String cognitoRegion,
                           @Value("${security.cognito.user-pool-id}") String cognitoPoolId,
-                          @Value("${security.cognito.client-id}") String cognitoClientId) {
+                          @Value("${security.cognito.client-id}") String cognitoClientId,
+        @Value("${security.cognito.extra-user-pool-id:}") String extraPoolId,
+        @Value("${security.cognito.extra-client-id:}") String extraClientId) {
         // Protección: si faltan los datos de Entra ID, el BFF no arranca (mejor fallar al inicio que en producción).
         if (issuer.contains("SET_TENANT_ID") || audience.startsWith("SET_"))
             throw new IllegalStateException("Configure ENTRA_TENANT_ID y ENTRA_API_CLIENT_ID");
@@ -58,11 +60,19 @@ public class SecurityConfig {
         // El token es válido solo si pasa TODOS.
         decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(JwtValidators.createDefaultWithIssuer(issuer), audienceValidator, versionValidator));
         // Si Cognito no está configurado (variables vacías), el BFF funciona solo con Entra ID.
-        if (cognitoPoolId.isBlank() || cognitoClientId.isBlank()) return decoder;
-        // Emisor esperado de los tokens de Cognito, por ejemplo https://cognito-idp.us-east-1.amazonaws.com/us-east-1_xxx
-        String cognitoIssuer = "https://cognito-idp." + cognitoRegion + ".amazonaws.com/" + cognitoPoolId;
-        // Decodificador compuesto: los tokens de Cognito van a su validador; todo lo demás, al de Entra ID.
-        return byIssuer(cognitoIssuer, cognitoDecoder(cognitoIssuer, cognitoClientId), decoder);
+        JwtDecoder result = decoder;
+
+        if (!cognitoPoolId.isBlank() && !cognitoClientId.isBlank()) {
+            String cognitoIssuer = "https://cognito-idp." + cognitoRegion + ".amazonaws.com/" + cognitoPoolId;
+            result = byIssuer(cognitoIssuer, cognitoDecoder(cognitoIssuer, cognitoClientId), result);
+        }
+
+        if (!extraPoolId.isBlank() && !extraClientId.isBlank()) {
+            String extraIssuer = "https://cognito-idp." + cognitoRegion + ".amazonaws.com/" + extraPoolId;
+            result = byIssuer(extraIssuer, cognitoDecoder(extraIssuer, extraClientId), result);
+        }
+
+        return result;
     }
     /** Cognito: firma del User Pool, emisor, access token (no id token) y emitido para nuestro app client. */
     // Arma el validador de Cognito. withJwkSetUri apunta a las llaves públicas del User Pool.
