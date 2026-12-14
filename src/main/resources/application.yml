@@ -17,6 +17,8 @@ security:
     region: ${COGNITO_REGION:us-east-1}
     user-pool-id: ${COGNITO_USER_POOL_ID:}
     client-id: ${COGNITO_CLIENT_ID:}
+    extra-user-pool-id: ${COGNITO_EXTRA_USER_POOL_ID:}
+    extra-client-id: ${COGNITO_EXTRA_CLIENT_ID:}
 # Token compartido con los microservicios (header X-Internal-Token). Es obligatorio.
 internal:
   token: ${INTERNAL_TOKEN:}

@@ -70,6 +70,8 @@ services:
       COGNITO_REGION: ${COGNITO_REGION:-us-east-1}
       COGNITO_USER_POOL_ID: ${COGNITO_USER_POOL_ID:-}
       COGNITO_CLIENT_ID: ${COGNITO_CLIENT_ID:-}
+      COGNITO_EXTRA_USER_POOL_ID: ${COGNITO_EXTRA_USER_POOL_ID:-}
+      COGNITO_EXTRA_CLIENT_ID: ${COGNITO_EXTRA_CLIENT_ID:-}
     # Orden de arranque: primero los microservicios, después el BFF.
     depends_on:
       - reservations
